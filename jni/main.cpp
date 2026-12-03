@@ -17,7 +17,7 @@
 using zygisk::Api;
 using zygisk::AppSpecializeArgs;
 
-static constexpr const char *TARGET_PACKAGE = "ru.andr7e.deviceinfohw";
+static constexpr const char *TARGET_PACKAGE = "com.liuzh.deviceinfo";
 static constexpr long UPTIME_OFFSET_SEC = 86400; // +24h
 
 static int (*orig_clock_gettime)(clockid_t, struct timespec *) = nullptr;
