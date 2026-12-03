@@ -60,6 +60,8 @@ enum StateFlag : uint32_t {
 };
 
 struct Api {
+    struct ApiTable;
+
     long (*registerModule)(ApiTable *, ModuleBase *);
     void *impl;
 
