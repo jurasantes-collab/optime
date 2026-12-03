@@ -1,47 +1,23 @@
-name: construir
-
-on:
-  push:
-    branches: [ "**" ]
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: "ndk;26.3.11579264"
-          accept-android-sdk-licenses: true
-
       - name: Baixar zygisk.hpp e compilar
         run: |
           curl -sSL https://raw.githubusercontent.com/topjohnwu/Magisk/master/native/src/base/zygisk.hpp -o jni/zygisk.hpp
+          grep -n -C 8 "struct AppSpecializeArgs\|pltHookRegister" jni/zygisk.hpp || true
 
           NDK_DIR=$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
           [ -z "$NDK_DIR" ] && NDK_DIR="$ANDROID_NDK_HOME"
 
+          set +e
           "$NDK_DIR/ndk-build" \
             NDK_PROJECT_PATH=. \
             APP_BUILD_SCRIPT=jni/Android.mk \
             NDK_APPLICATION_MK=jni/Application.mk \
             NDK_LIBS_OUT=out_libs \
-            NDK_OUT=out_obj
+            NDK_OUT=out_obj 2>&1 | tee build_full.log
+          RC=${PIPESTATUS[0]}
+          set -e
 
-          mkdir -p pkg/zygisk
-          printf "id=uptime_spoofer\nname=Uptime Spoofer\nversion=1.0\nversionCode=1\nauthor=Me\ndescription=Fake uptime\n" > pkg/module.prop
-          printf "SKIPUNZIP=1\nset_perm_recursive \$MODPATH 0 0 0755 0644\n" > pkg/customize.sh
-
-          [ -f out_libs/arm64-v8a/libuptime_spoofer.so ] && cp out_libs/arm64-v8a/libuptime_spoofer.so pkg/zygisk/arm64-v8a.so
-          [ -f out_libs/armeabi-v7a/libuptime_spoofer.so ] && cp out_libs/armeabi-v7a/libuptime_spoofer.so pkg/zygisk/armeabi-v7a.so
-          [ -f out_libs/x86/libuptime_spoofer.so ] && cp out_libs/x86/libuptime_spoofer.so pkg/zygisk/x86.so
-          [ -f out_libs/x86_64/libuptime_spoofer.so ] && cp out_libs/x86_64/libuptime_spoofer.so pkg/zygisk/x86_64.so
-
-          (cd pkg && zip -r ../modulo_uptime.zip .)
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: modulo_uptime
-          path: modulo_uptime.zip
+          if [ "$RC" -ne 0 ]; then
+            echo "=== PRIMEIROS ERROS ==="
+            grep -n "error:" build_full.log | head -n 20 || true
+            exit "$RC"
+          fi
