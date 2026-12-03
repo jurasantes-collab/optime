@@ -18,8 +18,6 @@ jobs:
 
       - name: Build module
         run: |
-          curl -sSL https://raw.githubusercontent.com/topjohnwu/Magisk/v27.0/native/src/zygisk/zygisk.hpp -o jni/zygisk.hpp
-
           NDK_DIR=$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
           [ -z "$NDK_DIR" ] && NDK_DIR="$ANDROID_NDK_HOME"
 
