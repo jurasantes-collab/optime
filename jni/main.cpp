@@ -2,12 +2,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <cstdarg>
 #include <vector>
 #include <utility>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/sysmacros.h>
@@ -22,12 +18,9 @@ static constexpr long UPTIME_OFFSET_SEC = 86400; // +24h
 
 static int (*orig_clock_gettime)(clockid_t, struct timespec *) = nullptr;
 static int (*orig_sysinfo)(struct sysinfo *) = nullptr;
-static int (*orig_openat)(int, const char *, int, ...) = nullptr;
 
 static int my_clock_gettime(clockid_t clk_id, struct timespec *tp) {
-    int res = orig_clock_gettime
-                  ? orig_clock_gettime(clk_id, tp)
-                  : static_cast<int>(syscall(SYS_clock_gettime, clk_id, tp));
+    int res = static_cast<int>(syscall(SYS_clock_gettime, clk_id, tp));
     if (res == 0 && tp != nullptr &&
         (clk_id == CLOCK_BOOTTIME || clk_id == CLOCK_MONOTONIC)) {
         tp->tv_sec += UPTIME_OFFSET_SEC;
@@ -36,47 +29,11 @@ static int my_clock_gettime(clockid_t clk_id, struct timespec *tp) {
 }
 
 static int my_sysinfo(struct sysinfo *info) {
-    int res = orig_sysinfo
-                  ? orig_sysinfo(info)
-                  : static_cast<int>(syscall(SYS_sysinfo, info));
+    int res = static_cast<int>(syscall(SYS_sysinfo, info));
     if (res == 0 && info != nullptr) {
         info->uptime += UPTIME_OFFSET_SEC;
     }
     return res;
-}
-
-static int my_openat(int dirfd, const char *pathname, int flags, ...) {
-    mode_t mode = 0;
-    if (flags & O_CREAT) {
-        va_list ap;
-        va_start(ap, flags);
-        mode = static_cast<mode_t>(va_arg(ap, int));
-        va_end(ap);
-    }
-
-    if (pathname != nullptr && strcmp(pathname, "/proc/uptime") == 0) {
-        struct timespec ts{};
-        syscall(SYS_clock_gettime, CLOCK_BOOTTIME, &ts);
-        double fake = static_cast<double>(ts.tv_sec + UPTIME_OFFSET_SEC) +
-                      (static_cast<double>(ts.tv_nsec) / 1e9);
-
-        int fd = static_cast<int>(syscall(SYS_memfd_create, "fake_uptime", MFD_CLOEXEC));
-        if (fd >= 0) {
-            char buf[96];
-            int len = snprintf(buf, sizeof(buf), "%.2f %.2f\n", fake, fake * 1.4);
-            if (len > 0) {
-                write(fd, buf, static_cast<size_t>(len));
-            }
-            lseek(fd, 0, SEEK_SET);
-            return fd;
-        }
-    }
-
-    if (orig_openat) {
-        return (flags & O_CREAT) ? orig_openat(dirfd, pathname, flags, mode)
-                               : orig_openat(dirfd, pathname, flags);
-    }
-    return static_cast<int>(syscall(SYS_openat, dirfd, pathname, flags, mode));
 }
 
 class UptimeSpoofer : public zygisk::ModuleBase {
@@ -114,11 +71,16 @@ public:
             if (!strstr(line, ".so")) continue;
             if (strstr(line, "uptime_spoofer") ||
                 strstr(line, "libzygisk") ||
-                strstr(line, "/libc.so") ||
                 strstr(line, "/libdl.so") ||
-                strstr(line, "/libm.so") ||
-                strstr(line, "/libart.so") ||
-                strstr(line, "/apex/")) {
+                strstr(line, "/libm.so")) {
+                continue;
+            }
+
+            // Foca nas bibliotecas onde SystemClock e chamadas nativas residem
+            if (!strstr(line, "/libandroid_runtime.so") &&
+                !strstr(line, "/libart.so") &&
+                !strstr(line, "/libc.so") &&
+                !strstr(line, "/data/app/")) {
                 continue;
             }
 
@@ -142,9 +104,6 @@ public:
                 api->pltHookRegister(dev, static_cast<ino_t>(inode), "sysinfo",
                                      reinterpret_cast<void *>(my_sysinfo),
                                      reinterpret_cast<void **>(&orig_sysinfo));
-                api->pltHookRegister(dev, static_cast<ino_t>(inode), "openat",
-                                     reinterpret_cast<void *>(my_openat),
-                                     reinterpret_cast<void **>(&orig_openat));
                 hooked = true;
             }
         }
