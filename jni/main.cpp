@@ -1,5 +1,4 @@
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <vector>
@@ -14,10 +13,28 @@ using zygisk::Api;
 using zygisk::AppSpecializeArgs;
 
 static constexpr const char *TARGET_PACKAGE = "com.evo.inware";
-static constexpr long UPTIME_OFFSET_SEC = 86400; // +24h
+static constexpr long UPTIME_OFFSET_SEC = 86400;          // +24h em segundos
+static constexpr jlong UPTIME_OFFSET_MS = 86400000L;      // +24h em milissegundos
 
 static int (*orig_clock_gettime)(clockid_t, struct timespec *) = nullptr;
 static int (*orig_sysinfo)(struct sysinfo *) = nullptr;
+
+// Métodos JNI substitutos para android.os.SystemClock
+static jlong fake_elapsedRealtime(JNIEnv *, jclass) {
+    struct timespec ts{};
+    syscall(SYS_clock_gettime, CLOCK_BOOTTIME, &ts);
+    jlong real_ms = (static_cast<jlong>(ts.tv_sec) * 1000LL) +
+                    (static_cast<jlong>(ts.tv_nsec) / 1000000LL);
+    return real_ms + UPTIME_OFFSET_MS;
+}
+
+static jlong fake_uptimeMillis(JNIEnv *, jclass) {
+    struct timespec ts{};
+    syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts);
+    jlong real_ms = (static_cast<jlong>(ts.tv_sec) * 1000LL) +
+                    (static_cast<jlong>(ts.tv_nsec) / 1000000LL);
+    return real_ms + UPTIME_OFFSET_MS;
+}
 
 static int my_clock_gettime(clockid_t clk_id, struct timespec *tp) {
     int res = static_cast<int>(syscall(SYS_clock_gettime, clk_id, tp));
@@ -58,8 +75,23 @@ public:
     }
 
     void postAppSpecialize(const AppSpecializeArgs *) override {
-        if (!is_target || api == nullptr) return;
+        if (!is_target || api == nullptr || env == nullptr) return;
 
+        // 1. Hook JNI direto em android.os.SystemClock (cobre Java/Kotlin)
+        jclass sysClockCls = env->FindClass("android/os/SystemClock");
+        if (sysClockCls != nullptr) {
+            static const JNINativeMethod methods[] = {
+                {"elapsedRealtime", "()J", reinterpret_cast<void *>(fake_elapsedRealtime)},
+                {"uptimeMillis", "()J", reinterpret_cast<void *>(fake_uptimeMillis)}
+            };
+            env->RegisterNatives(sysClockCls, methods, 2);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            }
+            env->DeleteLocalRef(sysClockCls);
+        }
+
+        // 2. Hook PLT nativo seguro em libc.so e /data/app/ (cobre bibliotecas C/C++)
         FILE *fp = fopen("/proc/self/maps", "r");
         if (!fp) return;
 
@@ -71,16 +103,12 @@ public:
             if (!strstr(line, ".so")) continue;
             if (strstr(line, "uptime_spoofer") ||
                 strstr(line, "libzygisk") ||
-                strstr(line, "/libdl.so") ||
-                strstr(line, "/libm.so")) {
+                strstr(line, "/libart.so") ||
+                strstr(line, "/libandroid_runtime.so")) {
                 continue;
             }
 
-            // Foca nas bibliotecas onde SystemClock e chamadas nativas residem
-            if (!strstr(line, "/libandroid_runtime.so") &&
-                !strstr(line, "/libart.so") &&
-                !strstr(line, "/libc.so") &&
-                !strstr(line, "/data/app/")) {
+            if (!strstr(line, "/libc.so") && !strstr(line, "/data/app/")) {
                 continue;
             }
 
